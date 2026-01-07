@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>Penguin Chat Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: rgba(0, 0, 0, 0); /* OBS 用に完全透明 */
+      overflow: hidden;
+      width: 100%;
+      height: 100%;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    #stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+    }
+
+    /* ペンギン全体（動画＋吹き出し） */
+    #penguin-wrapper {
+      position: absolute;
+      width: 280px;              /* ← ペンギンを少し大きく */
+      /* 高さは中身に任せる */
+    }
+
+    /* 吹き出し（wrapper の中で固定、ペンギンの頭上） */
+    #bubble {
+      position: absolute;
+      left: 50%;
+      bottom: 100%;
+      transform: translate(-50%, -12px);
+      min-width: 150px;
+      max-width: 260px;
+      padding: 8px 14px;
+      border-radius: 14px;
+      background: #ffffff;
+      border: 2px solid #111;
+      box-shadow: 0 4px 10px rgba(0,0,0,0.4);
+      color: #111;
+      font-size: 20px;
+      font-weight: 600;
+      line-height: 1.3;
+      text-align: center;
+      opacity: 0;
+      pointer-events: none;
+      transform-origin: bottom center;
+    }
+
+    #bubble::after {
+      content: "";
+      position: absolute;
+      left: 50%;
+      bottom: -10px;
+      transform: translateX(-50%);
+      border-width: 10px 8px 0 8px;
+      border-style: solid;
+      border-color: #111 transparent transparent transparent;
+    }
+    #bubble::before {
+      content: "";
+      position: absolute;
+      left: 50%;
+      bottom: -7px;
+      transform: translateX(-50%);
+      border-width: 9px 7px 0 7px;
+      border-style: solid;
+      border-color: #ffffff transparent透明 transparent transparent;
+    }
+
+    #bubble.visible {
+      opacity: 1;
+      animation: bubble-wiggle 0.8s ease-in-out infinite;
+    }
+
+    /* ペンギン本体（ここだけ左右反転させる） */
+    #penguin-body {
+      position: relative;
+      width: 100%;
+      transform-origin: center bottom;
+    }
+
+    #penguin-video {
+      width: 100%;
+      height: auto;
+      display: block;
+      /* 青背景は OBS 側のクロマキーで抜く。
+         ここで影を付けると枠が残るので入れない。 */
+    }
+
+    /* 吹き出し揺れアニメーション */
+    @keyframes bubble-wiggle {
+      0%   { transform: translate(-50%, -12px) rotate(0deg); }
+      25%  { transform: translate(-50%, -8px)  rotate(3deg); }
+      50%  { transform: translate(-50%, -12px) rotate(0deg); }
+      75%  { transform: translate(-50%, -16px) rotate(-3deg); }
+      100% { transform: translate(-50%, -12px) rotate(0deg); }
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="penguin-wrapper">
+      <div id="bubble">TEST</div>
+      <div id="penguin-body">
+        <video
+          id="penguin-video"
+          src="penguin_walk.mp4"
+          autoplay
+          loop
+          muted
+          playsinline
+        ></video>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ===== 設定 =====
+    const WS_URL   = "ws://127.0.0.1:8080";  // server.js と合わせる
+    const TEST_MODE = false;                  // 今は true でダミーコメント、本番で false
+
+    const stage   = document.getElementById("stage");
+    const wrapper = document.getElementById("penguin-wrapper");
+    const body    = document.getElementById("penguin-body");
+    const bubble  = document.getElementById("bubble");
+
+    let stageW = 1920;
+    let stageH = 1080;
+    let penguinW = 280;
+    let penguinH = 280;
+
+    // ===== ペンギンのランダム移動制御 =====
+    let route = null; // {sx,sy,ex,ey,start,duration,dirX}
+
+    function updateStageSize() {
+      stageW = stage.clientWidth || window.innerWidth;
+      stageH = stage.clientHeight || window.innerHeight;
+      penguinW = wrapper.offsetWidth || 280;
+      penguinH = wrapper.offsetHeight || 280;
+    }
+
+    function random(min, max) {
+      return min + Math.random() * (max - min);
+    }
+
+    function newRoute(time) {
+      updateStageSize();
+
+      const fromLeft = Math.random() < 0.5;
+
+      const margin = 40;
+      const sx = fromLeft ? -penguinW - margin : stageW + margin;
+      const ex = fromLeft ? stageW + margin : -penguinW - margin;
+
+      // 画面の下〜中段あたりをランダムに歩く
+      const sy = random(stageH * 0.4, stageH * 0.75);
+      const ey = random(stageH * 0.3, stageH * 0.7);
+
+      const duration = random(18000, 26000); // 18〜26秒で一走行
+
+      const dirX = ex > sx ? 1 : -1;
+
+      route = { sx, sy, ex, ey, start: time, duration, dirX };
+      // ペンギンの向きだけ切り替え（吹き出しはそのまま）
+      body.style.transform = dirX > 0 ? "scaleX(1)" : "scaleX(-1)";
+    }
+
+    function animate(time) {
+      if (!route) {
+        newRoute(time);
+      }
+
+      const t = (time - route.start) / route.duration;
+
+      if (t >= 1) {
+        newRoute(time);
+      } else {
+        const u = t;  // 0〜1
+        // 線形 + ちょっとだけ上下にフワフワ
+        const x = route.sx + (route.ex - route.sx) * u;
+        let   y = route.sy + (route.ey - route.sy) * u;
+        y += Math.sin(time / 300) * 6; // ちょっと上下揺れ
+
+        wrapper.style.left = `${x}px`;
+        wrapper.style.top  = `${y}px`;
+      }
+
+      requestAnimationFrame(animate);
+    }
+
+    requestAnimationFrame(animate);
+
+    // ===== 吹き出し表示ロジック =====
+    let hideTimer = null;
+
+    function showBubble(text) {
+      if (!text) return;
+      bubble.textContent = text;
+
+      bubble.classList.add("visible");
+      if (hideTimer) clearTimeout(hideTimer);
+      hideTimer = setTimeout(() => {
+        bubble.classList.remove("visible");
+      }, 4000); // 4秒表示
+    }
+
+    // ===== WebSocket =====
+    function connectWS() {
+      let ws;
+      try {
+        ws = new WebSocket(WS_URL);
+      } catch (e) {
+        console.error("WS 作成エラー:", e);
+        if (TEST_MODE) startTestMode();
+        return;
+      }
+
+      ws.onopen = () => {
+        console.log("WS 接続:", WS_URL);
+        if (!TEST_MODE) showBubble("WS 接続OK");
+      };
+
+      ws.onmessage = (ev) => {
+        try {
+          const data = JSON.parse(ev.data);
+          const msg = data.message || data.text || "";
+          if (!msg.trim()) return;
+          showBubble(msg);
+        } catch (e) {
+          console.error("WS メッセージエラー:", e);
+        }
+      };
+
+      ws.onerror = (err) => {
+        console.error("WS エラー:", err);
+        if (!TEST_MODE) showBubble("WS エラー");
+      };
+
+      ws.onclose = () => {
+        console.log("WS 切断 → 5秒後に再接続");
+        setTimeout(connectWS, 5000);
+      };
+    }
+
+    // ===== テストモード（YouTubeなしでも確認用） =====
+    function startTestMode() {
+      console.log("TEST_MODE: ダミーコメントを表示します");
+      const samples = [
+        "テストコメントだよ！",
+        "ペンギンが斜めに歩く〜",
+        "頭の上にコメント箱",
+        "OBS オーバーレイ調整中",
+      ];
+      let i = 0;
+      setInterval(() => {
+        showBubble(samples[i % samples.length]);
+        i++;
+      }, 2500);
+    }
+
+    // ===== 起動 =====
+    window.addEventListener("load", () => {
+      updateStageSize();
+      if (TEST_MODE) {
+        startTestMode();
+      } else {
+        connectWS();
+      }
+    });
+
+    window.addEventListener("resize", () => {
+      updateStageSize();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>YouTube Chat Overlay</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+       background: rgba(0, 0, 0, 0);  /* 透明背景（OBS用） */
+    }
+
+    #container {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+
+    .comment {
+      position: absolute;
+      white-space: nowrap;
+      font-size: 28px;
+      font-weight: 600;
+      color: #ffffff;
+      text-shadow:
+        -2px -2px 0 #000,
+         2px -2px 0 #000,
+        -2px  2px 0 #000,
+         2px  2px 0 #000;
+      pointer-events: none;
+      animation-name: scroll-left;
+      animation-timing-function: linear;
+      animation-fill-mode: forwards;
+    }
+
+    /* 右から左に流れるアニメーション */
+    @keyframes scroll-left {
+      0% {
+        transform: translateX(100%);
+      }
+      100% {
+        transform: translateX(-100%);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div id="container"></div>
+
+  <script>
+    // ===== 設定ここから =====
+
+    // WebSocketサーバーのURL
+    // 後で作るNode.jsサーバーなどと合わせる
+    const WEBSOCKET_URL = "ws://127.0.0.1:8080";
+
+    // 同時に表示できる縦方向レーン数（コメントの段数）
+    const MAX_LANES = 8;
+
+    // コメントの基本速度（px / 秒）
+    const BASE_SPEED = 120; // 数字を大きくすると速く流れる
+
+    // 1コメントあたりの最大表示時間（秒）
+    const MAX_DURATION = 18;
+
+    // テストモード（true にするとWebSocketがなくてもダミーコメントが流れる）
+    const TEST_MODE = false;
+
+    // ===== 設定ここまで =====
+
+    const container = document.getElementById("container");
+    const lanes = new Array(MAX_LANES).fill(0); // 各レーンの「最後のコメントが消える時刻」
+
+    // 現在時刻（秒）を返す
+    function nowSec() {
+      return performance.now() / 1000;
+    }
+
+    // 使用可能なレーンを探す
+    function getAvailableLane() {
+      const t = nowSec();
+      // 一番早く空きそうなレーンを使う方式
+      let bestIndex = 0;
+      let bestTime = lanes[0];
+      for (let i = 1; i < MAX_LANES; i++) {
+        if (lanes[i] < bestTime) {
+          bestTime = lanes[i];
+          bestIndex = i;
+        }
+      }
+      return bestIndex;
+    }
+
+    // コメントDOMを生成して流す
+    function spawnComment(text, options = {}) {
+      if (!text) return;
+
+      const el = document.createElement("div");
+      el.className = "comment";
+
+      const author = options.author || "";
+      const color = options.color || "#ffffff";
+
+      el.style.color = color;
+
+      // 表示するテキスト（「名前：コメント」にしたいならここで整形）
+      el.textContent = author ? `${author}: ${text}` : text;
+
+      // レーン決定
+      const laneIndex = getAvailableLane();
+      const laneHeight = container.clientHeight / MAX_LANES;
+      const y = laneHeight * laneIndex + laneHeight * 0.1; // 少し余白
+      el.style.top = `${y}px`;
+
+      // いったん右端に追加して幅を計算
+      container.appendChild(el);
+      const commentWidth = el.clientWidth || 300; // 予備
+
+      // 画面幅
+      const screenWidth = container.clientWidth || window.innerWidth;
+
+      // 移動距離 = 右端外 → 左端外
+      const distance = screenWidth + commentWidth;
+
+      // 速度（ランダム要素少し足してもいい）
+      const speed = BASE_SPEED + Math.random() * 40;
+
+      // アニメーション時間（秒）
+      let duration = distance / speed;
+      if (duration > MAX_DURATION) {
+        duration = MAX_DURATION;
+      }
+
+      el.style.animationDuration = `${duration}s`;
+
+      // 「このレーンが再び使える時刻」を更新
+      lanes[laneIndex] = nowSec() + duration * 0.7; // ちょっと余裕を持たせる
+
+      // アニメーション終了時に削除
+      el.addEventListener("animationend", () => {
+        el.remove();
+      });
+    }
+
+    // ===== WebSocket接続 =====
+    function connectWebSocket() {
+  let ws;
+  try {
+    ws = new WebSocket(WEBSOCKET_URL);
+  } catch (e) {
+    console.error("WebSocket接続エラー:", e);
+    spawnComment("WS作成エラー", { author: "DEBUG", color: "#ff0000" });
+    return;
+  }
+
+  ws.onopen = () => {
+    console.log("WebSocket 接続完了:", WEBSOCKET_URL);
+    spawnComment("WS 接続OK", { author: "DEBUG", color: "#55ff55" });
+  };
+
+  ws.onmessage = (event) => {
+    try {
+      const data = JSON.parse(event.data);
+      const message = data.message || data.text || "";
+      const author = data.author || data.name || "";
+      const color = data.color || undefined;
+
+      spawnComment(message, { author, color });
+    } catch (e) {
+      console.error("メッセージ処理エラー:", e, event.data);
+      spawnComment("WS メッセージエラー", {
+        author: "DEBUG",
+        color: "#ff0000",
+      });
+    }
+  };
+
+  ws.onerror = (err) => {
+    console.error("WebSocketエラー:", err);
+    spawnComment("WS エラー発生", { author: "DEBUG", color: "#ff0000" });
+  };
+
+  ws.onclose = () => {
+    console.log("WebSocket切断。数秒後に再接続します。");
+    spawnComment("WS 切断", { author: "DEBUG", color: "#ffaa00" });
+    setTimeout(connectWebSocket, 5000);
+  };
+}
+
+
+    // ===== テストモード =====
+    function startTestMode() {
+      console.log("TEST_MODE: ダミーコメントを流します。");
+      setInterval(() => {
+        const dummyTexts = [
+          "テストコメントです！",
+          "OBSオーバーレイ動作チェック中",
+          "これはダミーデータです",
+          "ニコ動風にちゃんと流れてる？",
+          "日本語もOK！",
+        ];
+        const text =
+          dummyTexts[Math.floor(Math.random() * dummyTexts.length)];
+        spawnComment(text, { author: "TEST", color: "#ffdd55" });
+      }, 1300);
+    }
+
+    // ===== 起動処理 =====
+    window.addEventListener("load", () => {
+      spawnComment("オーバーレイ表示テスト", {
+        author: "DEBUG",
+      color: "#ff55ff",
+      });
+
+      if (TEST_MODE) {
+        startTestMode();
+      } else {
+        connectWebSocket();
+      }
+    });
+  </script>
+</body>
+</html>
